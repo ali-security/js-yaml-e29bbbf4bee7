@@ -1,10 +1,12 @@
 name: CI
 
 on:
-  push:
-  pull_request:
-  schedule:
-    - cron: '0 0 * * 3'
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'node --test name pattern; empty runs the full suite'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -13,17 +15,56 @@ jobs:
   test:
 
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    # Check out into a directory named like the upstream repo: the commonjs
+    # bundler names dist/ variables after the directory holding index.js.
+    defaults:
+      run:
+        working-directory: js-yaml
 
     steps:
     - uses: actions/checkout@v5
+      with:
+        path: js-yaml
 
     - name: Use Node.js LTS
       uses: actions/setup-node@v6
       with:
         node-version: lts/*
         cache: npm
+        cache-dependency-path: js-yaml/package-lock.json
 
     - run: npm ci
 
     - name: Test
-      run: npm test
+      shell: bash
+      run: |
+        if [ -n "${{ inputs.test-filter }}" ]; then
+          node --test --test-name-pattern="${{ inputs.test-filter }}" test/core/*.test.* 2>&1 | tee "$RUNNER_TEMP/test.log"
+        else
+          (npm run test:core && npm run test:build) 2>&1 | tee "$RUNNER_TEMP/test.log"
+        fi
+
+    - name: Build dist
+      run: npm run build
+
+    - name: Pack
+      run: npm pack --ignore-scripts
+
+    - name: Skip report
+      shell: bash
+      run: |
+        echo "=== Test summaries ==="
+        grep -E '(ℹ|#) (tests|pass|fail|skipped|todo) ' "$RUNNER_TEMP/test.log" || echo "no summary lines found"
+        echo "=== Skipped tests (from runner output) ==="
+        grep -E '# SKIP' "$RUNNER_TEMP/test.log" || echo "none"
+        echo "=== Skip reasons (it.skip sites in upstream test sources, with preceding comment) ==="
+        grep -rn -B1 -E '(it|describe|test)\.skip\(' test/ || echo "none"
+
+    - name: Upload package
+      uses: actions/upload-artifact@v4
+      with:
+        name: js-yaml-tgz
+        path: js-yaml/js-yaml-*.tgz
+        if-no-files-found: error
